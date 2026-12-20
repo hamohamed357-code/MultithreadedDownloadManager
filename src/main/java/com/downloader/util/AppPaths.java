@@ -44,6 +44,8 @@ public final class AppPaths {
         return getAppDataDirectory().resolve("downloads.json");
     }
 
+    public static Path getDownloadsDatabase() { return getAppDataDirectory().resolve("downloads.sqlite"); }
+
     public static Path getDefaultDownloadDirectory() {
         Path downloads = Paths.get(System.getProperty("user.home"), "Downloads");
         if (Files.exists(downloads) && Files.isDirectory(downloads)) {

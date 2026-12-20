@@ -13,11 +13,18 @@ public final class DownloadSplitter {
     private DownloadSplitter() {
     }
 
+    /** Creates smaller work items for large files so idle workers can take more ranges. */
+    public static List<DownloadSegment> splitForTransfer(long size, int threads, boolean ranges) {
+        if (!ranges || size < 16L * 1024 * 1024 || threads <= 1) return split(size, threads, ranges);
+        int chunks = (int) Math.min((long) threads * 4, size / (1024 * 1024));
+        return split(size, chunks, true);
+    }
+
     /**
      * Creates byte-range segments covering [0, totalSize - 1] completely without gaps or overlaps.
      *
      * @param totalSize        total file size in bytes, or <= 0 if unknown/empty
-     * @param requestedThreads requested number of parallel threads (1..16)
+     * @param requestedThreads requested number of parallel connections
      * @param rangeSupported   whether the server supports HTTP byte-range requests
      * @return ordered list of DownloadSegment instances
      */

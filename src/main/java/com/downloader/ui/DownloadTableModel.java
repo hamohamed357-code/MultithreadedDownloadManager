@@ -9,6 +9,7 @@ import javax.swing.table.AbstractTableModel;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.*;
 
 /**
  * Table model backing the main download list JTable with filtering support.
@@ -36,9 +37,45 @@ public class DownloadTableModel extends AbstractTableModel {
     };
 
     private List<Download> downloads = new ArrayList<>();
+    private List<Object> displayRows = new ArrayList<>();
+    private boolean grouped;
+    private final Set<String> collapsed = new HashSet<>();
+    private record Group(String key, String name, int count) { }
+
+    public void setGrouped(boolean value) {
+        if (grouped == value) return;
+        grouped = value;
+        rebuildGroups();
+        fireTableDataChanged();
+    }
+    public boolean isGroupRow(int row) {
+        return grouped && row >= 0 && row < displayRows.size() && displayRows.get(row) instanceof Group;
+    }
+    public void toggleGroup(int row) {
+        if (!isGroupRow(row)) return;
+        Group group = (Group) displayRows.get(row);
+        if (!collapsed.remove(group.key())) collapsed.add(group.key());
+        rebuildGroups(); fireTableDataChanged();
+    }
+    private void rebuildGroups() {
+        if (!grouped) { displayRows = new ArrayList<>(); return; }
+        Map<String, List<Download>> groups = new LinkedHashMap<>();
+        for (Download d : downloads) {
+            String key = d.getPackageId() == null || d.getPackageId().isBlank() ? "" : d.getPackageId();
+            groups.computeIfAbsent(key, k -> new ArrayList<>()).add(d);
+        }
+        List<Object> rows = new ArrayList<>();
+        groups.forEach((key, items) -> {
+            String name = key.isEmpty() ? "Unpackaged" : items.get(0).getPackageName();
+            rows.add(new Group(key, name, items.size()));
+            if (!collapsed.contains(key)) rows.addAll(items);
+        });
+        displayRows = rows;
+    }
 
     public void setDownloads(List<Download> updated) {
         this.downloads = updated != null ? new ArrayList<>(updated) : new ArrayList<>();
+        rebuildGroups();
         fireTableDataChanged();
     }
 
@@ -56,13 +93,20 @@ public class DownloadTableModel extends AbstractTableModel {
                 return;
             }
         }
+        int oldRows = getRowCount();
         this.downloads = new ArrayList<>(current);
-        if (!downloads.isEmpty()) {
-            fireTableRowsUpdated(0, downloads.size() - 1);
+        rebuildGroups();
+        if (getRowCount() != oldRows) { fireTableDataChanged(); return; }
+        if (getRowCount() > 0) {
+            fireTableRowsUpdated(0, getRowCount() - 1);
         }
     }
 
     public Download getDownloadAt(int rowIndex) {
+        if (grouped) {
+            if (rowIndex < 0 || rowIndex >= displayRows.size()) return null;
+            return displayRows.get(rowIndex) instanceof Download d ? d : null;
+        }
         if (rowIndex < 0 || rowIndex >= downloads.size()) {
             return null;
         }
@@ -73,8 +117,9 @@ public class DownloadTableModel extends AbstractTableModel {
         if (id == null) {
             return -1;
         }
-        for (int i = 0; i < downloads.size(); i++) {
-            if (id.equals(downloads.get(i).getId())) {
+        for (int i = 0; i < getRowCount(); i++) {
+            Download d = getDownloadAt(i);
+            if (d != null && id.equals(d.getId())) {
                 return i;
             }
         }
@@ -83,7 +128,7 @@ public class DownloadTableModel extends AbstractTableModel {
 
     @Override
     public int getRowCount() {
-        return downloads.size();
+        return grouped ? displayRows.size() : downloads.size();
     }
 
     @Override
@@ -109,7 +154,13 @@ public class DownloadTableModel extends AbstractTableModel {
 
     @Override
     public Object getValueAt(int rowIndex, int columnIndex) {
-        Download d = downloads.get(rowIndex);
+        if (isGroupRow(rowIndex)) {
+            Group group = (Group) displayRows.get(rowIndex);
+            return columnIndex == COL_FILE_NAME
+                    ? (collapsed.contains(group.key()) ? "▸ " : "▾ ") + group.name() + " (" + group.count() + ")" : "";
+        }
+        Download d = getDownloadAt(rowIndex);
+        if (d == null) return "";
         return switch (columnIndex) {
             case COL_FILE_NAME -> d.getFileName();
             case COL_FILE_SIZE -> formatSizeColumn(d);
@@ -146,6 +197,7 @@ public class DownloadTableModel extends AbstractTableModel {
     }
 
     private static String formatThreadsColumn(Download d) {
+        if (d.isTorrent()) return d.getPeerCount() + " peers";
         int configured = d.isRangeSupported() || d.getSegmentsSnapshot().isEmpty() ? d.getThreadCount() : 1;
         int active = d.getActiveThreadCount();
         if (d.getStatus().isActive()) {

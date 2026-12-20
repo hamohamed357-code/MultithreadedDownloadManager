@@ -1,5 +1,11 @@
 # Maven build output
 target/
+BatmanNightBuild/
+BatmanVariantBuild/
+VeloFetch-Batman-Setup/
+VeloFetch-BatmanNight-Setup/
+VeloFetch-Setup-MagnetFast/
+.build-cache/
 
 # Compiled Java bytecode
 *.class

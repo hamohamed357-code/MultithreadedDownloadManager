@@ -4,6 +4,8 @@ import com.downloader.engine.HttpDownloadClient;
 import com.downloader.manager.DownloadManager;
 import com.downloader.model.Download;
 import com.downloader.model.DownloadSettings;
+import com.downloader.engine.torrent.TorrentSources;
+import com.downloader.engine.ftp.FtpSource;
 import com.downloader.util.FileNameUtils;
 import com.downloader.util.SizeFormatter;
 
@@ -17,6 +19,8 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JSpinner;
 import javax.swing.JTextField;
+import javax.swing.JTextArea;
+import javax.swing.JScrollPane;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingWorker;
 import javax.swing.event.DocumentEvent;
@@ -51,8 +55,10 @@ public class AddDownloadDialog extends JDialog {
     private final JTextField fileNameField = new JTextField(28);
     private final JTextField destinationField = new JTextField(28);
     private final JTextField expectedShaField = new JTextField(28);
+    private final JTextArea mirrorsField = new JTextArea(2, 28);
+    private final javax.swing.JCheckBox parallelMirrors = new javax.swing.JCheckBox("Use compatible mirrors in parallel");
     private final JSpinner threadSpinner;
-    private final JLabel probeStatusLabel = new JLabel("Paste or enter an HTTP/HTTPS URL and click Check URL or Start Download.");
+    private final JLabel probeStatusLabel = new JLabel("Enter an HTTP, HTTPS or anonymous FTP file URL.");
     private final JButton checkUrlButton = new JButton("Check URL");
     private final JButton pasteButton = new JButton("Paste");
     private final JButton browseButton = new JButton("Browse...");
@@ -80,7 +86,7 @@ public class AddDownloadDialog extends JDialog {
 
         buildUi();
         wireEvents();
-        prefillClipboardUrlIfValid();
+        if (settings.isClipboardDetection()) prefillClipboardUrlIfValid();
         pack();
         setMinimumSize(new Dimension(680, 390));
         setLocationRelativeTo(owner);
@@ -92,12 +98,12 @@ public class AddDownloadDialog extends JDialog {
 
     private void buildUi() {
         JPanel root = new JPanel(new BorderLayout(0, 12));
-        root.setBackground(Color.WHITE);
+        root.setBackground(DesktopTheme.colors().surface());
         root.setBorder(BorderFactory.createEmptyBorder(18, 22, 18, 22));
 
         JLabel title = new JLabel("New Download");
         title.setFont(new Font("Segoe UI", Font.BOLD, 18));
-        title.setForeground(new Color(15, 23, 42));
+        title.setForeground(DesktopTheme.colors().text());
         root.add(title, BorderLayout.NORTH);
 
         JPanel form = new JPanel(new GridBagLayout());
@@ -124,6 +130,13 @@ public class AddDownloadDialog extends JDialog {
         styleSecondaryButton(checkUrlButton);
         urlActions.add(pasteButton);
         urlActions.add(checkUrlButton);
+        JButton torrentFile = new JButton("Torrent file...");
+        styleSecondaryButton(torrentFile);
+        torrentFile.addActionListener(e -> {
+            new AddTorrentDialog((JFrame) getOwner(), downloadManager).setVisible(true);
+            dispose();
+        });
+        urlActions.add(torrentFile);
         gbc.gridx = 2;
         gbc.weightx = 0.0;
         form.add(urlActions, gbc);
@@ -161,7 +174,7 @@ public class AddDownloadDialog extends JDialog {
         gbc.gridx = 0;
         gbc.gridy = 3;
         gbc.weightx = 0.0;
-        form.add(createFieldLabel("Parallel Threads (1-16):"), gbc);
+        form.add(createFieldLabel("Parallel Connections (1-32):"), gbc);
 
         gbc.gridx = 1;
         gbc.gridwidth = 2;
@@ -173,7 +186,7 @@ public class AddDownloadDialog extends JDialog {
         threadPanel.add(threadSpinner);
         JLabel hintLabel = new JLabel("  (Default: 4; auto-switches to 1 if server lacks byte-range support)");
         hintLabel.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        hintLabel.setForeground(new Color(100, 116, 139));
+        hintLabel.setForeground(DesktopTheme.colors().muted());
         threadPanel.add(hintLabel);
         form.add(threadPanel, gbc);
         gbc.gridwidth = 1;
@@ -193,20 +206,32 @@ public class AddDownloadDialog extends JDialog {
         form.add(expectedShaField, gbc);
         gbc.gridwidth = 1;
 
+        gbc.gridx = 0; gbc.gridy = 5; gbc.gridwidth = 1; gbc.weightx = 0;
+        form.add(createFieldLabel("Mirror URLs (optional):"), gbc);
+        gbc.gridx = 1; gbc.gridwidth = 2; gbc.weightx = 1;
+        mirrorsField.setToolTipText("Separate equivalent URLs with spaces. A trusted SHA-256 is required.");
+        JPanel mirrorOptions = new JPanel(new BorderLayout(0, 4));
+        mirrorOptions.setOpaque(false);
+        mirrorOptions.add(new JScrollPane(mirrorsField), BorderLayout.CENTER);
+        parallelMirrors.setOpaque(false);
+        mirrorOptions.add(parallelMirrors, BorderLayout.SOUTH);
+        form.add(mirrorOptions, gbc);
+        gbc.gridwidth = 1;
+
         // Probe status banner
         gbc.gridx = 0;
-        gbc.gridy = 5;
+        gbc.gridy = 6;
         gbc.gridwidth = 3;
         gbc.weightx = 1.0;
         gbc.insets = new Insets(10, 4, 4, 4);
         probeStatusLabel.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        probeStatusLabel.setForeground(new Color(71, 85, 105));
+        probeStatusLabel.setForeground(DesktopTheme.colors().muted());
         probeStatusLabel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(226, 232, 240)),
+                BorderFactory.createLineBorder(DesktopTheme.colors().border()),
                 BorderFactory.createEmptyBorder(10, 12, 10, 12)
         ));
         probeStatusLabel.setOpaque(true);
-        probeStatusLabel.setBackground(new Color(248, 250, 252));
+        probeStatusLabel.setBackground(DesktopTheme.colors().sidebar());
         form.add(probeStatusLabel, gbc);
 
         root.add(form, BorderLayout.CENTER);
@@ -215,11 +240,12 @@ public class AddDownloadDialog extends JDialog {
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         buttons.setOpaque(false);
         styleSecondaryButton(cancelButton);
-        startButton.setBackground(ACCENT_BLUE);
+        WorkspaceControls.install(startButton);
+        startButton.setBackground(new Color(64, 95, 209));
         startButton.setForeground(Color.WHITE);
         startButton.setFocusPainted(false);
         startButton.setBorderPainted(false);
-        startButton.setOpaque(true);
+        startButton.setOpaque(false);
         startButton.setFont(new Font("Segoe UI", Font.BOLD, 13));
         startButton.setBorder(BorderFactory.createEmptyBorder(8, 18, 8, 18));
         startButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
@@ -229,6 +255,7 @@ public class AddDownloadDialog extends JDialog {
         root.add(buttons, BorderLayout.SOUTH);
 
         setContentPane(root);
+        WorkspaceDialogTheme.apply(this);
         getRootPane().setDefaultButton(startButton);
     }
 
@@ -281,7 +308,9 @@ public class AddDownloadDialog extends JDialog {
             String clip = (String) Toolkit.getDefaultToolkit().getSystemClipboard().getData(DataFlavor.stringFlavor);
             if (clip != null) {
                 String trimmed = clip.trim();
-                if ((trimmed.startsWith("http://") || trimmed.startsWith("https://")) && !trimmed.contains("\n")) {
+                if (isFtp(trimmed)) { FtpSource.parse(trimmed); urlField.setText(trimmed); runProbeAsync(false); return; }
+                if ((trimmed.startsWith("http://") || trimmed.startsWith("https://") || TorrentSources.isMagnet(trimmed)) && !trimmed.contains("\n")) {
+                    if (TorrentSources.isMagnet(trimmed)) { urlField.setText(trimmed); runProbeAsync(false); return; }
                     HttpDownloadClient.validateAndParseUrl(trimmed);
                     urlField.setText(trimmed);
                     runProbeAsync(false);
@@ -306,6 +335,10 @@ public class AddDownloadDialog extends JDialog {
     private void onUrlChanged() {
         lastProbeResult = null;
         lastProbedUrl = null;
+        boolean ftp = isFtp(urlField.getText().trim());
+        threadSpinner.setEnabled(!ftp);
+        mirrorsField.setEnabled(!ftp);
+        parallelMirrors.setEnabled(!ftp);
         if (!fileNameEditedManually) {
             String urlText = urlField.getText().trim();
             String guessed = FileNameUtils.extractFromUrl(urlText);
@@ -325,7 +358,7 @@ public class AddDownloadDialog extends JDialog {
     }
 
     private void chooseDestinationFolder() {
-        JFileChooser chooser = new JFileChooser();
+        JFileChooser chooser = new WorkspaceFileChooser();
         chooser.setDialogTitle("Select Destination Folder");
         chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
         chooser.setAcceptAllFileFilterUsed(false);
@@ -345,25 +378,45 @@ public class AddDownloadDialog extends JDialog {
 
     private void onStartClicked() {
         String url = urlField.getText().trim();
+        if (TorrentSources.isMagnet(url)) {
+            if (destinationField.getText().isBlank()) { showProbeError("Choose a destination folder."); return; }
+            try {
+                String magnetName = TorrentSources.displayName(url);
+                createdDownload = downloadManager.addTorrent(url, null,
+                        magnetName != null ? magnetName : "Magnet",
+                        destinationField.getText().trim(), java.util.List.of());
+                dispose();
+            } catch (RuntimeException ex) { showProbeError(ex.getMessage()); }
+            return;
+        }
         try {
-            HttpDownloadClient.validateAndParseUrl(url);
+            if (isFtp(url)) FtpSource.parse(url); else HttpDownloadClient.validateAndParseUrl(url);
         } catch (IllegalArgumentException ex) {
             showProbeError(ex.getMessage());
-            JOptionPane.showMessageDialog(this, ex.getMessage(), "Invalid URL", JOptionPane.WARNING_MESSAGE);
+            WorkspaceConfirmDialog.showMessage(this, ex.getMessage(), "Invalid URL");
             return;
         }
 
         String dest = destinationField.getText().trim();
         if (dest.isBlank()) {
-            JOptionPane.showMessageDialog(this, "Please select a destination folder.",
-                    "Missing Destination", JOptionPane.WARNING_MESSAGE);
+            WorkspaceConfirmDialog.showMessage(this, "Please select a destination folder.", "Missing Destination");
             return;
         }
 
         String sha = expectedShaField.getText().trim();
         if (!sha.isEmpty() && !sha.matches("(?i)^[0-9a-f]{64}$")) {
-            JOptionPane.showMessageDialog(this, "Expected SHA-256 must be a 64-character hexadecimal string (or left blank).",
-                    "Invalid SHA-256", JOptionPane.WARNING_MESSAGE);
+            WorkspaceConfirmDialog.showMessage(this, "Expected SHA-256 must be a 64-character hexadecimal string (or left blank).", "Invalid SHA-256");
+            return;
+        }
+        if (isFtp(url)) {
+            createAndClose(url, null);
+            return;
+        }
+        if (!mirrorsField.getText().isBlank()) {
+            if (sha.isEmpty()) {
+                WorkspaceConfirmDialog.showMessage(this, "Enter a trusted SHA-256 for mirror downloads.", "Mirror downloads"); return;
+            }
+            createAndClose(url, url.equals(lastProbedUrl) ? lastProbeResult : null);
             return;
         }
 
@@ -376,6 +429,16 @@ public class AddDownloadDialog extends JDialog {
 
     private void runProbeAsync(boolean startAfterProbe) {
         String url = urlField.getText().trim();
+        if (TorrentSources.isMagnet(url)) {
+            probeStatusLabel.setText("Magnet link ready. Metadata will be fetched after starting."); return;
+        }
+        if (isFtp(url)) {
+            try {
+                FtpSource.parse(url);
+                probeStatusLabel.setText("Anonymous FTP URL ready. Connection starts with the download.");
+            } catch (IllegalArgumentException ex) { showProbeError(ex.getMessage()); }
+            return;
+        }
         try {
             HttpDownloadClient.validateAndParseUrl(url);
         } catch (IllegalArgumentException ex) {
@@ -384,7 +447,7 @@ public class AddDownloadDialog extends JDialog {
         }
 
         setBusy(true);
-        probeStatusLabel.setForeground(new Color(37, 99, 235));
+        probeStatusLabel.setForeground(DesktopTheme.colors().accent());
         probeStatusLabel.setText("Connecting to server and verifying HTTP byte-range support...");
 
         SwingWorker<HttpDownloadClient.ProbeResult, Void> worker = new SwingWorker<>() {
@@ -403,12 +466,8 @@ public class AddDownloadDialog extends JDialog {
                         lastProbedUrl = null;
                         showProbeError(result.getErrorMessage());
                         if (startAfterProbe) {
-                            JOptionPane.showMessageDialog(
-                                    AddDownloadDialog.this,
-                                    "Could not access URL:\n" + result.getErrorMessage(),
-                                    "URL Check Failed",
-                                    JOptionPane.ERROR_MESSAGE
-                            );
+                            WorkspaceConfirmDialog.showMessage(AddDownloadDialog.this,
+                                    "Could not access URL:\n" + result.getErrorMessage(), "URL Check Failed");
                         }
                         return;
                     }
@@ -427,7 +486,7 @@ public class AddDownloadDialog extends JDialog {
                             ? "Parallel byte-range supported"
                             : "Single-stream fallback (ranges unsupported)";
 
-                    probeStatusLabel.setForeground(new Color(21, 128, 61));
+                    probeStatusLabel.setForeground(DesktopTheme.isDark() ? new Color(110, 220, 160) : new Color(21, 128, 61));
                     probeStatusLabel.setText("Ready: " + sizeText + "  •  " + rangeText);
 
                     if (startAfterProbe) {
@@ -444,28 +503,31 @@ public class AddDownloadDialog extends JDialog {
     private void createAndClose(String url, HttpDownloadClient.ProbeResult probe) {
         String fileName = fileNameField.getText().trim();
         if (fileName.isBlank()) {
-            fileName = probe.getFileName();
+            fileName = probe != null ? probe.getFileName() : FileNameUtils.resolveFileName(url, null);
         }
         String destDir = destinationField.getText().trim();
         int threads = ((Number) threadSpinner.getValue()).intValue();
         String expectedSha = expectedShaField.getText().trim();
 
         try {
-            createdDownload = downloadManager.addDownload(
-                    url, fileName, destDir, threads, probe, expectedSha.isEmpty() ? null : expectedSha);
+            if (isFtp(url)) {
+                createdDownload = downloadManager.addFtpDownload(url, fileName, destDir, expectedSha.isEmpty() ? null : expectedSha);
+            } else createdDownload = downloadManager.addDownload(
+                    url, fileName, destDir, threads, probe, expectedSha.isEmpty() ? null : expectedSha,
+                    mirrorsField.getText().isBlank() ? java.util.List.of() : java.util.List.of(mirrorsField.getText().trim().split("\\s+")),
+                    parallelMirrors.isSelected());
             dispose();
         } catch (Exception ex) {
-            JOptionPane.showMessageDialog(
-                    this,
-                    "Unable to start download: " + ex.getMessage(),
-                    "Download Error",
-                    JOptionPane.ERROR_MESSAGE
-            );
+            WorkspaceConfirmDialog.showMessage(this, "Unable to start download: " + ex.getMessage(), "Download Error");
         }
     }
 
+    private static boolean isFtp(String url) {
+        return url != null && url.regionMatches(true, 0, "ftp://", 0, 6);
+    }
+
     private void showProbeError(String message) {
-        probeStatusLabel.setForeground(new Color(185, 28, 28));
+        probeStatusLabel.setForeground(DesktopTheme.isDark() ? new Color(255, 150, 150) : new Color(185, 28, 28));
         probeStatusLabel.setText(message != null ? message : "Unable to validate URL.");
     }
 
@@ -478,19 +540,24 @@ public class AddDownloadDialog extends JDialog {
     private static JLabel createFieldLabel(String text) {
         JLabel label = new JLabel(text);
         label.setFont(new Font("Segoe UI", Font.BOLD, 12));
-        label.setForeground(new Color(51, 65, 85));
+        label.setForeground(DesktopTheme.colors().text());
         return label;
     }
 
     private static void styleTextField(JTextField field) {
         field.setFont(new Font("Segoe UI", Font.PLAIN, 13));
         field.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(203, 213, 225)),
+                BorderFactory.createLineBorder(DesktopTheme.colors().border()),
                 BorderFactory.createEmptyBorder(5, 8, 5, 8)
         ));
     }
 
     private static void styleSecondaryButton(JButton btn) {
+        WorkspaceControls.install(btn);
+        btn.setBackground(DesktopTheme.colors().surface());
+        btn.setForeground(DesktopTheme.colors().text());
+        btn.putClientProperty("workspace.outline", Boolean.TRUE);
+        btn.setBorder(BorderFactory.createEmptyBorder(6, 10, 6, 10));
         btn.setFont(new Font("Segoe UI", Font.PLAIN, 12));
         btn.setFocusPainted(false);
         btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));

@@ -1,5 +1,6 @@
 package com.downloader.model;
 
+import com.downloader.discovery.DiscoveryLink;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
@@ -38,6 +39,60 @@ public class Download {
     private volatile String errorMessage;
     private volatile long createdAtEpochMs;
     private volatile long completedAtEpochMs;
+    private volatile String sourceType = "HTTP";
+    private volatile DiscoveryLink discoveryLink;
+    private volatile boolean restartExpiredDiscovery;
+    public DiscoveryLink getDiscoveryLink() { return discoveryLink; }
+    public void setDiscoveryLink(DiscoveryLink value) { discoveryLink = value; }
+    public boolean isRestartExpiredDiscovery() { return restartExpiredDiscovery; }
+    public void setRestartExpiredDiscovery(boolean value) { restartExpiredDiscovery = value; }
+    private volatile String torrentMetadata;
+    private volatile String torrentResumeData;
+    private volatile List<Integer> selectedFiles = new ArrayList<>();
+    private volatile int peerCount;
+    private volatile double uploadRate;
+    private volatile boolean torrentRecheck;
+    private volatile boolean torrentSelectionPending;
+    public boolean isTorrentSelectionPending() { return torrentSelectionPending; }
+    public void setTorrentSelectionPending(boolean value) { torrentSelectionPending = value; }
+    private volatile String torrentActivity = "";
+    private volatile double torrentRatio;
+    private volatile List<TorrentFileProgress> torrentFiles = List.of();
+    private transient volatile List<TorrentPeer> torrentPeers = List.of();
+    public boolean isTorrentRecheck() { return torrentRecheck; }
+    public void setTorrentRecheck(boolean value) { torrentRecheck = value; }
+    public String getTorrentActivity() { return torrentActivity; }
+    public void setTorrentActivity(String value) { torrentActivity = value == null ? "" : value; }
+    public double getTorrentRatio() { return torrentRatio; }
+    public void setTorrentRatio(double value) { torrentRatio = Math.max(0, value); }
+    public List<TorrentFileProgress> getTorrentFiles() { return torrentFiles; }
+    public void setTorrentFiles(List<TorrentFileProgress> value) { torrentFiles = value == null ? List.of() : List.copyOf(value); }
+    @JsonIgnore public List<TorrentPeer> getTorrentPeers() { return torrentPeers; }
+    public void setTorrentPeers(List<TorrentPeer> value) { torrentPeers = value == null ? List.of() : List.copyOf(value); }
+    private volatile int priority = 1;
+    private volatile long notBeforeEpochMs;
+    private volatile List<String> mirrors = new ArrayList<>();
+    private volatile int nextMirror;
+    private volatile boolean parallelMirrors;
+    private volatile int downloadLimitKiBps;
+    public int getDownloadLimitKiBps() { return downloadLimitKiBps; }
+    public void setDownloadLimitKiBps(int value) { downloadLimitKiBps = Math.max(0, Math.min(1048576, value)); }
+    public boolean isParallelMirrors() { return parallelMirrors; }
+    public void setParallelMirrors(boolean value) { parallelMirrors = value; }
+    private volatile String category = "";
+    private volatile String packageId = "";
+    private volatile String packageName = "";
+    public String getCategory() { return category == null || category.isBlank() ? "Other" : category; }
+    @JsonIgnore public boolean hasCategory() { return category != null && !category.isBlank(); }
+    public void setCategory(String value) { category = value == null || value.isBlank() ? "Other" : value.trim(); }
+    public String getPackageId() { return packageId; }
+    public void setPackageId(String value) { packageId = value == null ? "" : value; }
+    public String getPackageName() { return packageName; }
+    public void setPackageName(String value) { packageName = value == null ? "" : value; }
+    public List<String> getMirrors() { return new ArrayList<>(mirrors); }
+    public void setMirrors(List<String> value) { mirrors = value == null ? new ArrayList<>() : new ArrayList<>(value); }
+    public int getNextMirror() { return nextMirror; }
+    public void setNextMirror(int value) { nextMirror = Math.max(0, value); }
 
     @JsonIgnore
     private volatile int activeThreadCount = 0;
@@ -58,7 +113,7 @@ public class Download {
         this.url = url;
         this.fileName = fileName;
         this.destinationDirectory = destinationDirectory;
-        this.threadCount = Math.max(1, Math.min(16, threadCount));
+        this.threadCount = Math.max(DownloadSettings.MIN_THREADS, Math.min(DownloadSettings.MAX_THREADS, threadCount));
         Path target = Paths.get(destinationDirectory, fileName);
         this.targetFilePath = target.toString();
         this.tempFilePath = target.toString() + ".part";
@@ -75,6 +130,24 @@ public class Download {
     public String getUrl() {
         return url;
     }
+
+    public String getSourceType() { return sourceType; }
+    public void setSourceType(String sourceType) { this.sourceType = sourceType == null ? "HTTP" : sourceType; }
+    @JsonIgnore public boolean isTorrent() { return "TORRENT".equals(sourceType); }
+    public String getTorrentMetadata() { return torrentMetadata; }
+    public void setTorrentMetadata(String value) { torrentMetadata = value; }
+    public String getTorrentResumeData() { return torrentResumeData; }
+    public void setTorrentResumeData(String value) { torrentResumeData = value; }
+    public List<Integer> getSelectedFiles() { return selectedFiles; }
+    public void setSelectedFiles(List<Integer> value) { selectedFiles = value == null ? new ArrayList<>() : new ArrayList<>(value); }
+    @JsonIgnore public int getPeerCount() { return peerCount; }
+    public void setPeerCount(int value) { peerCount = value; }
+    @JsonIgnore public double getUploadRate() { return uploadRate; }
+    public void setUploadRate(double value) { uploadRate = value; }
+    public int getPriority() { return priority; }
+    public void setPriority(int value) { priority = Math.max(0, Math.min(2, value)); }
+    public long getNotBeforeEpochMs() { return notBeforeEpochMs; }
+    public void setNotBeforeEpochMs(long value) { notBeforeEpochMs = Math.max(0, value); }
 
     public void setUrl(String url) {
         this.url = url;
@@ -152,7 +225,7 @@ public class Download {
     }
 
     public void setThreadCount(int threadCount) {
-        this.threadCount = Math.max(1, Math.min(16, threadCount));
+        this.threadCount = Math.max(DownloadSettings.MIN_THREADS, Math.min(DownloadSettings.MAX_THREADS, threadCount));
     }
 
     public boolean isRangeSupported() {
@@ -295,7 +368,7 @@ public class Download {
     /**
      * Creates a snapshot for JSON persistence without holding locks during file I/O.
      */
-    public Download snapshotForPersistence() {
+    public synchronized Download snapshotForPersistence() {
         Download copy = new Download();
         copy.id = this.id;
         copy.url = this.url;
@@ -316,6 +389,26 @@ public class Download {
         copy.errorMessage = this.errorMessage;
         copy.createdAtEpochMs = this.createdAtEpochMs;
         copy.completedAtEpochMs = this.completedAtEpochMs;
+        copy.sourceType = this.sourceType;
+        copy.discoveryLink = discoveryLink;
+        copy.restartExpiredDiscovery = restartExpiredDiscovery;
+        copy.torrentMetadata = this.torrentMetadata;
+        copy.torrentResumeData = this.torrentResumeData;
+        copy.torrentRecheck = torrentRecheck;
+        copy.torrentSelectionPending = torrentSelectionPending;
+        copy.torrentActivity = torrentActivity;
+        copy.torrentRatio = torrentRatio;
+        copy.torrentFiles = torrentFiles;
+        copy.selectedFiles = new ArrayList<>(this.selectedFiles);
+        copy.priority = priority;
+        copy.notBeforeEpochMs = notBeforeEpochMs;
+        copy.mirrors = new ArrayList<>(mirrors);
+        copy.nextMirror = nextMirror;
+        copy.parallelMirrors = parallelMirrors;
+        copy.downloadLimitKiBps = downloadLimitKiBps;
+        copy.category = category;
+        copy.packageId = packageId;
+        copy.packageName = packageName;
         List<DownloadSegment> currentSegs = this.segments;
         List<DownloadSegment> segCopies = new ArrayList<>(currentSegs.size());
         for (DownloadSegment segment : currentSegs) {

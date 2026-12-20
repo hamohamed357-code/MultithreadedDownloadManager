@@ -22,7 +22,7 @@ import java.util.logging.Logger;
  * Persists and restores download tasks and segment state as JSON using Jackson.
  * Uses atomic temp-file writes to prevent corruption on unexpected shutdowns.
  */
-public class DownloadStateManager {
+public class DownloadStateManager implements DownloadRepository {
 
     private static final Logger LOG = AppLogger.getLogger(DownloadStateManager.class);
 

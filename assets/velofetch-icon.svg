@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="VeloFetch icon">
+  <defs>
+    <linearGradient id="tile" x1="12" y1="8" x2="116" y2="124" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#14213f"/><stop offset="1" stop-color="#25466d"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="25" y1="34" x2="70" y2="100" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6494ff"/><stop offset="1" stop-color="#3865e8"/>
+    </linearGradient>
+    <linearGradient id="teal" x1="85" y1="35" x2="58" y2="99" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#55e2d1"/><stop offset="1" stop-color="#16afbd"/>
+    </linearGradient>
+  </defs>
+  <rect x="5" y="5" width="118" height="118" rx="15" fill="url(#tile)"/>
+  <path d="M26 35H43L65 79 56 98Z" fill="url(#blue)"/>
+  <path d="M85 35H102L69 98H56L65 79Z" fill="url(#teal)"/>
+  <path d="M58 23H70V39H77L64 53 51 39H58Z" fill="#d8f7ff"/>
+</svg>

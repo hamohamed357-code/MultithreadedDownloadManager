@@ -1,6 +1,6 @@
 package com.downloader.manager;
 
-import com.downloader.engine.DownloadTask;
+import com.downloader.engine.ManagedDownloadTask;
 import com.downloader.model.Download;
 import com.downloader.model.DownloadStatus;
 
@@ -18,8 +18,10 @@ import java.util.function.Function;
 public class DownloadQueue {
 
     private final Deque<String> pendingQueue = new ArrayDeque<>();
-    private final Map<String, DownloadTask> activeTasks = new ConcurrentHashMap<>();
+    private final Map<String, ManagedDownloadTask> activeTasks = new ConcurrentHashMap<>();
     private volatile int maxSimultaneousDownloads;
+    private volatile int maxActiveTorrents = 3;
+    public void setMaxActiveTorrents(int value) { maxActiveTorrents = Math.max(1, value); }
 
     public DownloadQueue(int maxSimultaneousDownloads) {
         this.maxSimultaneousDownloads = Math.max(1, maxSimultaneousDownloads);
@@ -53,11 +55,11 @@ public class DownloadQueue {
         return activeTasks.containsKey(downloadId);
     }
 
-    public DownloadTask getActiveTask(String downloadId) {
+    public ManagedDownloadTask getActiveTask(String downloadId) {
         return activeTasks.get(downloadId);
     }
 
-    public List<DownloadTask> getActiveTasksSnapshot() {
+    public List<ManagedDownloadTask> getActiveTasksSnapshot() {
         return new ArrayList<>(activeTasks.values());
     }
 
@@ -73,12 +75,27 @@ public class DownloadQueue {
      * Pops queued download IDs up to the concurrency limit, creates tasks via taskFactory,
      * registers them as active, and returns them to be submitted to an executor.
      */
-    public synchronized List<DownloadTask> drainReadyTasks(
+    public synchronized List<ManagedDownloadTask> drainReadyTasks(
             Function<String, Download> downloadLookup,
-            Function<Download, DownloadTask> taskFactory) {
-        List<DownloadTask> toStart = new ArrayList<>();
-        while (activeTasks.size() < maxSimultaneousDownloads && !pendingQueue.isEmpty()) {
-            String nextId = pendingQueue.pollFirst();
+            Function<Download, ManagedDownloadTask> taskFactory) {
+        List<ManagedDownloadTask> toStart = new ArrayList<>();
+        List<String> ready = new ArrayList<>(pendingQueue);
+        ready.sort((a, b) -> {
+            Download first = downloadLookup.apply(a), second = downloadLookup.apply(b);
+            return Integer.compare(second == null ? 0 : second.getPriority(), first == null ? 0 : first.getPriority());
+        });
+        for (String nextId : ready) {
+            long transferring = activeTasks.values().stream()
+                    .filter(task -> task.getDownload().getStatus() != DownloadStatus.SEEDING).count();
+            if (transferring >= maxSimultaneousDownloads) break;
+            Download candidate = downloadLookup.apply(nextId);
+            if (candidate != null && candidate.isTorrent()) {
+                long torrents = activeTasks.values().stream().map(ManagedDownloadTask::getDownload)
+                        .filter(d -> d.isTorrent() && d.getStatus() != DownloadStatus.SEEDING).count();
+                if (torrents >= maxActiveTorrents) continue;
+            }
+            if (candidate != null && candidate.getNotBeforeEpochMs() > System.currentTimeMillis()) continue;
+            pendingQueue.remove(nextId);
             if (nextId == null) {
                 continue;
             }
@@ -89,14 +106,14 @@ public class DownloadQueue {
             if (download == null || download.getStatus() != DownloadStatus.QUEUED) {
                 continue;
             }
-            DownloadTask task = taskFactory.apply(download);
+            ManagedDownloadTask task = taskFactory.apply(download);
             activeTasks.put(nextId, task);
             toStart.add(task);
         }
         return toStart;
     }
 
-    public void markTaskFinished(String downloadId, DownloadTask task) {
+    public void markTaskFinished(String downloadId, ManagedDownloadTask task) {
         if (downloadId != null && task != null) {
             activeTasks.remove(downloadId, task);
         }

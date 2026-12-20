@@ -39,6 +39,7 @@ public class ProgressTracker {
     }
 
     private void refreshMetrics(Download download, SpeedCalculator calc) {
+        if (download.isTorrent()) return;
         DownloadStatus status = download.getStatus();
         if (status != DownloadStatus.DOWNLOADING && status != DownloadStatus.RETRYING) {
             download.setCurrentSpeedBytesPerSec(0.0);

@@ -61,6 +61,7 @@ public class DownloadWorker implements Callable<DownloadWorker.WorkerResult> {
         task.incrementActiveWorkers();
         byte[] buffer = new byte[BUFFER_SIZE];
         ByteBuffer reusableByteBuffer = ByteBuffer.wrap(buffer);
+        var triedSources = new java.util.HashSet<String>();
 
         try {
             while (!task.isPausedOrCancelled()) {
@@ -74,14 +75,19 @@ public class DownloadWorker implements Callable<DownloadWorker.WorkerResult> {
                 }
 
                 InputStream stream = null;
+                ConnectionBudget.Lease lease = null;
                 CompletableFuture<?> currentRequest = null;
+                final CompletableFuture<?>[] captured = new CompletableFuture<?>[1];
+                String source = download.isRangeSupported()
+                        ? task.getMirrorSources().choose(segment.getIndex(), triedSources) : download.getUrl();
+                if (source == null) return WorkerResult.failed("No compatible source remains.", null);
                 try {
+                    lease = task.getConnectionBudget().acquire(source, task::isPausedOrCancelled);
                     boolean usingRange = download.isRangeSupported();
                     HttpResponse<InputStream> response;
-                    final CompletableFuture<?>[] captured = new CompletableFuture<?>[1];
                     if (usingRange) {
                         response = httpClient.openRangeStream(
-                                download.getUrl(), requestStart, requestEnd, download.getTotalSize(),
+                                source, requestStart, requestEnd, download.getTotalSize(),
                                 future -> {
                                     captured[0] = future;
                                     task.registerInFlightRequest(future);
@@ -125,13 +131,20 @@ public class DownloadWorker implements Callable<DownloadWorker.WorkerResult> {
                         if (task.isPausedOrCancelled()) {
                             break;
                         }
+                        if (!task.awaitBandwidth(bytesRead)) break;
 
-                        long writeOffset = segment.getCurrentStartByte();
-                        reusableByteBuffer.position(0);
-                        reusableByteBuffer.limit(bytesRead);
-                        task.writeBytes(reusableByteBuffer, writeOffset);
-                        segment.addDownloadedBytes(bytesRead);
-                        progressTracker.onBytesDownloaded(download, bytesRead);
+                        synchronized (segment) {
+                            // A tail may have been reassigned while the network read was in progress.
+                            long nowRemaining = segment.getRemainingBytes();
+                            int accepted = nowRemaining < 0 ? bytesRead : (int) Math.min(bytesRead, nowRemaining);
+                            if (accepted == 0) break;
+                            long writeOffset = segment.getCurrentStartByte();
+                            reusableByteBuffer.position(0);
+                            reusableByteBuffer.limit(accepted);
+                            task.writeBytes(reusableByteBuffer, writeOffset);
+                            segment.addDownloadedBytes(accepted);
+                            progressTracker.onBytesDownloaded(download, accepted);
+                        }
                         task.maybePeriodicPersist();
                     }
 
@@ -171,11 +184,20 @@ public class DownloadWorker implements Callable<DownloadWorker.WorkerResult> {
                     if (task.isCancelRequested()) {
                         return WorkerResult.cancelled();
                     }
+                    task.getMirrorSources().disable(source);
+                    triedSources.add(source);
+                    if (task.getMirrorSources().choose(segment.getIndex(), triedSources) != null) continue;
                     LOG.log(Level.WARNING, "Server failed range validation for segment "
                             + segment.getIndex() + ": " + rangeEx.getMessage());
                     return WorkerResult.rangeUnsupported(rangeEx.getMessage());
 
                 } catch (Exception ex) {
+                    if (stream != null) {
+                        task.unregisterActiveStream(stream);
+                        try { stream.close(); } catch (IOException ignored) { }
+                        stream = null;
+                    }
+                    if (lease != null) { lease.close(); lease = null; }
                     if (task.isPauseRequested()) {
                         if (!segment.isComplete()) {
                             segment.setStatus(SegmentStatus.PAUSED);
@@ -184,6 +206,13 @@ public class DownloadWorker implements Callable<DownloadWorker.WorkerResult> {
                     }
                     if (task.isCancelRequested()) {
                         return WorkerResult.cancelled();
+                    }
+
+                    if (download.isRangeSupported() && ex instanceof IOException
+                            && !(ex instanceof java.nio.file.FileSystemException)) {
+                        triedSources.add(source);
+                        if (task.getMirrorSources().choose(segment.getIndex(), triedSources) != null) continue;
+                        triedSources.clear();
                     }
 
                     int currentRetries = segment.getRetryCount();
@@ -207,6 +236,7 @@ public class DownloadWorker implements Callable<DownloadWorker.WorkerResult> {
                         return WorkerResult.cancelled();
                     }
                 } finally {
+                    if (captured[0] != null) task.unregisterInFlightRequest(captured[0]);
                     if (currentRequest != null) {
                         task.unregisterInFlightRequest(currentRequest);
                     }
@@ -217,6 +247,7 @@ public class DownloadWorker implements Callable<DownloadWorker.WorkerResult> {
                         } catch (IOException ignored) {
                         }
                     }
+                    if (lease != null) lease.close();
                 }
             }
             return task.isPauseRequested() ? WorkerResult.paused() : WorkerResult.cancelled();

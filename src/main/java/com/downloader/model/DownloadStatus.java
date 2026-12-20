@@ -6,7 +6,9 @@ package com.downloader.model;
 public enum DownloadStatus {
     QUEUED("Queued"),
     CONNECTING("Connecting"),
+    AWAITING_SELECTION("Choose files"),
     DOWNLOADING("Downloading"),
+    SEEDING("Seeding"),
     PAUSED("Paused"),
     RETRYING("Retrying"),
     VERIFYING("Verifying"),
@@ -25,7 +27,7 @@ public enum DownloadStatus {
     }
 
     public boolean isActive() {
-        return this == CONNECTING || this == DOWNLOADING || this == RETRYING || this == VERIFYING;
+        return this == CONNECTING || this == AWAITING_SELECTION || this == DOWNLOADING || this == RETRYING || this == VERIFYING || this == SEEDING;
     }
 
     public boolean canStart() {
@@ -33,7 +35,7 @@ public enum DownloadStatus {
     }
 
     public boolean canPause() {
-        return this == CONNECTING || this == DOWNLOADING || this == RETRYING || this == QUEUED;
+        return this == CONNECTING || this == AWAITING_SELECTION || this == DOWNLOADING || this == RETRYING || this == QUEUED || this == SEEDING;
     }
 
     public boolean canResume() {
@@ -41,7 +43,7 @@ public enum DownloadStatus {
     }
 
     public boolean canCancel() {
-        return this == QUEUED || this == CONNECTING || this == DOWNLOADING || this == PAUSED || this == RETRYING;
+        return this == QUEUED || this == CONNECTING || this == AWAITING_SELECTION || this == DOWNLOADING || this == PAUSED || this == RETRYING || this == SEEDING;
     }
 
     public boolean isTerminal() {

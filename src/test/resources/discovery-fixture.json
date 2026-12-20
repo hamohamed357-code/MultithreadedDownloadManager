@@ -1,0 +1,15 @@
+{
+  "catalog": {
+    "series": [{"id": "sample-series", "name": "Sample Series", "year": "2024"}]
+  },
+  "streams": {
+    "series": {
+      "sample-series:1:2": {
+        "streams": [
+          {"title": "Episode 1080p", "url": "https://example.org/episode.mp4", "language": "en", "behaviorHints": {"videoSize": 12345}},
+          {"title": "Torrent 720p", "infoHash": "0123456789012345678901234567890123456789", "fileIdx": 1, "seeders": 4}
+        ]
+      }
+    }
+  }
+}

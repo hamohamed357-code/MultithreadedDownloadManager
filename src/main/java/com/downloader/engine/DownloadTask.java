@@ -13,7 +13,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
-import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -28,6 +27,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
@@ -38,7 +41,7 @@ import java.util.logging.Logger;
  * sparse multi-GB file preparation, parallel/single-stream execution, non-blocking pause/cancel,
  * and SHA-256 verification.
  */
-public class DownloadTask implements Runnable {
+public class DownloadTask implements ManagedDownloadTask {
 
     private static final Logger LOG = AppLogger.getLogger(DownloadTask.class);
     private static final long PERIODIC_SAVE_INTERVAL_MS = 2000L;
@@ -49,6 +52,8 @@ public class DownloadTask implements Runnable {
     private final ProgressTracker progressTracker;
     private final FileVerifier fileVerifier;
     private final TaskListener listener;
+    private final ConnectionBudget connectionBudget;
+    private final BandwidthLimiter bandwidthLimiter;
 
     private volatile boolean pauseRequested = false;
     private volatile boolean cancelRequested = false;
@@ -58,6 +63,14 @@ public class DownloadTask implements Runnable {
     private final Set<CompletableFuture<?>> inFlightRequests = ConcurrentHashMap.newKeySet();
     private volatile FileChannel fileChannel;
     private volatile ExecutorService workerPool;
+    private final MirrorSources mirrorSources;
+    private DiskSpaceBudget diskSpaceBudget = new DiskSpaceBudget();
+    private volatile DiskSpaceBudget.Reservation diskReservation;
+    private final BandwidthLimiter localBandwidth;
+    private volatile int localLimit;
+    private int initialConcurrency = 4;
+    private volatile int measuredConcurrency;
+    private boolean discoveryRefreshAttempted;
 
     public DownloadTask(Download download,
                         HttpDownloadClient httpClient,
@@ -65,12 +78,48 @@ public class DownloadTask implements Runnable {
                         ProgressTracker progressTracker,
                         FileVerifier fileVerifier,
                         TaskListener listener) {
+        this(download, httpClient, retryHandler, progressTracker, fileVerifier, listener,
+                new ConnectionBudget(32, 32), new BandwidthLimiter(0));
+    }
+
+    public DownloadTask(Download download, HttpDownloadClient httpClient, RetryHandler retryHandler,
+                        ProgressTracker progressTracker, FileVerifier fileVerifier,
+                        TaskListener listener, ConnectionBudget connectionBudget) {
+        this(download, httpClient, retryHandler, progressTracker, fileVerifier, listener,
+                connectionBudget, new BandwidthLimiter(0));
+    }
+
+    public DownloadTask(Download download, HttpDownloadClient httpClient, RetryHandler retryHandler,
+                        ProgressTracker progressTracker, FileVerifier fileVerifier,
+                        TaskListener listener, ConnectionBudget connectionBudget, BandwidthLimiter bandwidthLimiter) {
         this.download = download;
         this.httpClient = httpClient;
         this.retryHandler = retryHandler;
         this.progressTracker = progressTracker;
         this.fileVerifier = fileVerifier;
         this.listener = listener;
+        this.connectionBudget = connectionBudget;
+        this.bandwidthLimiter = bandwidthLimiter;
+        this.mirrorSources = new MirrorSources(download.getUrl());
+        this.localLimit = download.getDownloadLimitKiBps();
+        this.localBandwidth = new BandwidthLimiter(localLimit);
+    }
+
+    ConnectionBudget getConnectionBudget() { return connectionBudget; }
+    BandwidthLimiter getBandwidthLimiter() { return bandwidthLimiter; }
+    MirrorSources getMirrorSources() { return mirrorSources; }
+    public void setDiskSpaceBudget(DiskSpaceBudget budget) { this.diskSpaceBudget = budget; }
+    public void setInitialConcurrency(int value) { initialConcurrency = Math.max(1, Math.min(32, value)); }
+    public int getMeasuredConcurrency() { return measuredConcurrency; }
+    boolean awaitBandwidth(int bytes) throws InterruptedException {
+        int limit = download.getDownloadLimitKiBps();
+        if (limit != localLimit) {
+            synchronized (localBandwidth) {
+                if (limit != localLimit) { localBandwidth.setKiBPerSecond(limit); localLimit = limit; }
+            }
+        }
+        return localBandwidth.await(bytes, this::isPausedOrCancelled)
+                && bandwidthLimiter.await(bytes, this::isPausedOrCancelled);
     }
 
     public Download getDownload() {
@@ -155,7 +204,6 @@ public class DownloadTask implements Runnable {
     }
 
     void onSegmentCompleted(DownloadSegment segment) {
-        download.recalculateDownloadedSize();
         notifyPersistRequired();
     }
 
@@ -191,10 +239,13 @@ public class DownloadTask implements Runnable {
             throw new IOException("Destination file channel is closed.");
         }
         long offset = position;
+        int length = buffer.remaining();
         while (buffer.hasRemaining()) {
             int written = channel.write(buffer, offset);
             offset += written;
         }
+        var reservation = diskReservation;
+        if (reservation != null) reservation.written(length);
     }
 
     private void abortAsync() {
@@ -230,6 +281,7 @@ public class DownloadTask implements Runnable {
             if (!prepareOrValidateDownload()) {
                 return;
             }
+            prepareMirrorSources();
 
             if (isPausedOrCancelled()) {
                 handlePauseOrCancelExit();
@@ -243,7 +295,11 @@ public class DownloadTask implements Runnable {
                 Files.createDirectories(destDir);
             }
 
-            if (!checkDiskSpace(destDir)) {
+            try {
+                diskReservation = diskSpaceBudget.reserve(destDir, download.getTotalSize() < 0 ? -1
+                        : Math.max(0, download.getTotalSize() - download.getDownloadedSize()));
+            } catch (IOException ex) {
+                failDownload(ex.getMessage());
                 return;
             }
 
@@ -271,6 +327,8 @@ public class DownloadTask implements Runnable {
             }
         } finally {
             closeChannelQuietly(false);
+            var reservation = diskReservation;
+            if (reservation != null) { reservation.close(); diskReservation = null; }
             download.setActiveThreadCount(0);
             progressTracker.resetSpeed(download);
             notifyStateChanged();
@@ -292,11 +350,12 @@ public class DownloadTask implements Runnable {
                 return false;
             }
             if (!probe.isAccessible()) {
-                failDownload(probe.getErrorMessage());
+                if (isExpiredStatus(probe.getStatusCode()) && refreshDiscoveryLink()) return true;
+                failDownload(isExpiredStatus(probe.getStatusCode()) ? expiredMessage(probe.getErrorMessage()) : probe.getErrorMessage());
                 return false;
             }
             applyProbeMetadata(probe);
-            List<DownloadSegment> segments = DownloadSplitter.split(
+            List<DownloadSegment> segments = DownloadSplitter.splitForTransfer(
                     download.getTotalSize(), download.getThreadCount(), download.isRangeSupported());
             download.setSegments(segments);
             download.recalculateDownloadedSize();
@@ -313,7 +372,10 @@ public class DownloadTask implements Runnable {
 
         switch (validation.getCompatibility()) {
             case UNREACHABLE:
-                failDownload("Cannot resume download: " + validation.getMessage());
+                if (isExpiredStatus(validation.getProbeResult().getStatusCode()) && refreshDiscoveryLink()) return true;
+                failDownload(isExpiredStatus(validation.getProbeResult().getStatusCode())
+                        ? expiredMessage("Cannot resume download: " + validation.getMessage())
+                        : "Cannot resume download: " + validation.getMessage());
                 return false;
 
             case RESOURCE_CHANGED:
@@ -321,7 +383,7 @@ public class DownloadTask implements Runnable {
                         + validation.getMessage() + ". Restarting download cleanly.");
                 Files.deleteIfExists(tempPath);
                 applyProbeMetadata(validation.getProbeResult());
-                download.setSegments(DownloadSplitter.split(
+                download.setSegments(DownloadSplitter.splitForTransfer(
                         download.getTotalSize(), download.getThreadCount(), download.isRangeSupported()));
                 download.recalculateDownloadedSize();
                 download.setErrorMessage("Remote file changed; restarted from beginning.");
@@ -331,10 +393,10 @@ public class DownloadTask implements Runnable {
             case COMPATIBLE:
             default:
                 HttpDownloadClient.ProbeResult probe = validation.getProbeResult();
-                if (!Files.exists(tempPath) || !download.isRangeSupported() || !probe.isRangeSupported()) {
+                if (!hasCheckpointBytes(tempPath) || !download.isRangeSupported() || !probe.isRangeSupported()) {
                     Files.deleteIfExists(tempPath);
                     applyProbeMetadata(probe);
-                    download.setSegments(DownloadSplitter.split(
+                    download.setSegments(DownloadSplitter.splitForTransfer(
                             download.getTotalSize(), download.getThreadCount(), download.isRangeSupported()));
                     download.recalculateDownloadedSize();
                     notifyPersistRequired();
@@ -354,6 +416,16 @@ public class DownloadTask implements Runnable {
         }
     }
 
+    /** A checkpoint cannot be reused when its recorded bytes extend beyond the partial file. */
+    private boolean hasCheckpointBytes(Path path) throws IOException {
+        if (!Files.isRegularFile(path)) return false;
+        long length = Files.size(path);
+        for (DownloadSegment segment : download.getSegments()) {
+            if (segment.getDownloadedBytes() > 0 && segment.getCurrentStartByte() > length) return false;
+        }
+        return true;
+    }
+
     private void applyProbeMetadata(HttpDownloadClient.ProbeResult probe) {
         download.setTotalSize(probe.getContentLength());
         download.setRangeSupported(probe.isRangeSupported());
@@ -361,23 +433,60 @@ public class DownloadTask implements Runnable {
         download.setLastModified(probe.getLastModified());
     }
 
-    private boolean checkDiskSpace(Path destDir) {
-        long totalSize = download.getTotalSize();
-        if (totalSize <= 0 || destDir == null) {
-            return true;
-        }
+    private static boolean isExpiredStatus(int status) {
+        return status == 401 || status == 403 || status == 404 || status == 410;
+    }
+
+    private String expiredMessage(String message) {
+        if (download.getDiscoveryLink() == null) return message;
+        if (download.getDownloadedSize() > 0 && !download.isRestartExpiredDiscovery())
+            return message + " Partial data was kept. Select the stream again to start a new download.";
+        return message + " A matching fresh provider link was unavailable. Select the stream again.";
+    }
+
+    /** Called only before workers start or after they have all stopped. */
+    private boolean refreshDiscoveryLink() throws IOException {
+        var link = download.getDiscoveryLink();
+        if (link == null || discoveryRefreshAttempted || isPausedOrCancelled()) return false;
+        discoveryRefreshAttempted = true;
+        if (download.getDownloadedSize() > 0 && !download.isRestartExpiredDiscovery()) return false;
         try {
-            FileStore store = Files.getFileStore(destDir);
-            long usable = store.getUsableSpace();
-            long needed = Math.max(0L, totalSize - download.getDownloadedSize());
-            if (usable < needed) {
-                failDownload("Insufficient disk space in " + destDir + ".");
-                return false;
-            }
-        } catch (IOException e) {
-            LOG.log(Level.FINE, "Could not verify disk space for " + destDir, e);
+            String replacement = link.refresh(download.getUrl());
+            if (replacement == null || isPausedOrCancelled()) return false;
+            var probe = httpClient.probe(replacement, this::registerInFlightRequest);
+            if (!probe.isAccessible() || isPausedOrCancelled()) return false;
+            Files.deleteIfExists(Paths.get(download.getTempFilePath()));
+            download.setUrl(replacement);
+            applyProbeMetadata(probe);
+            download.setSegments(DownloadSplitter.splitForTransfer(
+                    download.getTotalSize(), download.getThreadCount(), download.isRangeSupported()));
+            download.setDownloadedSize(0);
+            mirrorSources.setSources(List.of(replacement));
+            progressTracker.resetSpeed(download);
+            notifyPersistRequired();
+            return true;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (IllegalArgumentException | IOException ex) {
+            return false;
         }
-        return true;
+    }
+
+    private void prepareMirrorSources() {
+        if (!download.isParallelMirrors() || !download.isRangeSupported() || download.getTotalSize() <= 0
+                || download.getExpectedSha256() == null || !download.getExpectedSha256().matches("(?i)[0-9a-f]{64}")) return;
+        List<String> compatible = new ArrayList<>();
+        compatible.add(download.getUrl());
+        for (String url : download.getMirrors().stream().distinct().limit(8).toList()) {
+            if (isPausedOrCancelled()) return;
+            if (compatible.contains(url)) continue;
+            var probe = httpClient.probe(url, this::registerInFlightRequest);
+            if (probe.isAccessible() && probe.isRangeSupported() && probe.getContentLength() == download.getTotalSize())
+                compatible.add(url);
+            else LOG.info("Skipping incompatible mirror for " + download.getFileName());
+        }
+        mirrorSources.setSources(compatible);
     }
 
     private boolean executeDownloadWithFallback(Path tempPath) throws IOException {
@@ -400,8 +509,12 @@ public class DownloadTask implements Runnable {
             notifyStateChanged();
             notifyPersistRequired();
 
-            int poolSize = Math.max(1, pendingSegments.size());
-            ExecutorService pool = Executors.newFixedThreadPool(poolSize);
+            int poolSize = download.isRangeSupported()
+                    ? Math.max(1, Math.min(Math.min(download.getThreadCount(), connectionBudget.globalLimit()),
+                    connectionBudget.perHostLimit() * Math.max(1, mirrorSources.hostCount()))) : 1;
+            AdaptiveConcurrency adaptive = new AdaptiveConcurrency(poolSize, initialConcurrency, download.getDownloadedSize(), System.nanoTime());
+            ThreadPoolExecutor pool = new ThreadPoolExecutor(adaptive.target(), poolSize, 60, TimeUnit.SECONDS,
+                    new LinkedBlockingQueue<>());
             this.workerPool = pool;
 
             List<Future<DownloadWorker.WorkerResult>> futures = new ArrayList<>(pendingSegments.size());
@@ -412,9 +525,15 @@ public class DownloadTask implements Runnable {
             }
 
             boolean needFallbackToSingleStream = false;
+            boolean refreshNeeded = false;
             String failureMessage = null;
 
-            for (Future<DownloadWorker.WorkerResult> future : futures) {
+            while (!futures.isEmpty() && !isPausedOrCancelled()) {
+                var iterator = futures.iterator();
+                while (iterator.hasNext()) {
+                    Future<DownloadWorker.WorkerResult> future = iterator.next();
+                    if (!future.isDone()) continue;
+                    iterator.remove();
                 try {
                     DownloadWorker.WorkerResult result = future.get();
                     switch (result.getOutcome()) {
@@ -422,6 +541,8 @@ public class DownloadTask implements Runnable {
                             needFallbackToSingleStream = true;
                             break;
                         case FAILED:
+                            if (result.getError() instanceof RetryHandler.HttpStatusException status
+                                    && isExpiredStatus(status.getStatusCode())) refreshNeeded = true;
                             if (failureMessage == null) {
                                 failureMessage = result.getMessage();
                             }
@@ -441,22 +562,58 @@ public class DownloadTask implements Runnable {
                     if (failureMessage == null) {
                         failureMessage = "Worker execution error: " + safeMessage(e.getCause());
                     }
+                } catch (CancellationException ignored) {
+                    if (!isPausedOrCancelled()) failureMessage = "Download worker was cancelled.";
+                }
+                }
+                if (refreshNeeded && download.getDiscoveryLink() != null && !discoveryRefreshAttempted) break;
+                int target = adaptive.sample(download.getDownloadedSize(), System.nanoTime());
+                measuredConcurrency = adaptive.measuredTarget();
+                if (target != pool.getCorePoolSize() && !pool.isShutdown()) pool.setCorePoolSize(target);
+                while (futures.size() < target && !isPausedOrCancelled()) {
+                    DownloadSegment tail = SegmentRedistributor.splitLargest(download, Math.max(32, poolSize * 8));
+                    if (tail == null) break;
+                    futures.add(pool.submit(new DownloadWorker(this, download, tail, httpClient, retryHandler, progressTracker)));
+                    notifyPersistRequired();
+                }
+                if (!futures.isEmpty() && !isPausedOrCancelled()) {
+                    try { Thread.sleep(100); }
+                    catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        if (!isPausedOrCancelled()) failureMessage = "Download interrupted.";
+                        break;
+                    }
                 }
             }
 
             pool.shutdownNow();
+            if (refreshNeeded) {
+                for (InputStream stream : activeStreams) closeStreamQuietly(stream);
+            }
+            boolean terminated = false;
+            try { terminated = pool.awaitTermination(5, TimeUnit.SECONDS); }
+            catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
             this.workerPool = null;
-            closeChannelQuietly(false);
+            closeChannelQuietly(true);
 
             if (isPausedOrCancelled()) {
                 handlePauseOrCancelExit();
                 return false;
             }
 
+            if (refreshNeeded && terminated && refreshDiscoveryLink()) {
+                if (diskReservation != null) diskReservation.close();
+                diskReservation = diskSpaceBudget.reserve(tempPath.getParent(), download.getTotalSize());
+                firstAttempt = true;
+                continue;
+            }
+
             if (needFallbackToSingleStream && firstAttempt) {
                 firstAttempt = false;
                 LOG.info("Falling back to single-stream download for " + download.getFileName());
                 Files.deleteIfExists(tempPath);
+                if (diskReservation != null) diskReservation.close();
+                diskReservation = diskSpaceBudget.reserve(tempPath.getParent(), download.getTotalSize());
                 download.setRangeSupported(false);
                 download.setSegments(DownloadSplitter.split(download.getTotalSize(), 1, false));
                 download.setDownloadedSize(0L);
@@ -471,7 +628,7 @@ public class DownloadTask implements Runnable {
             }
 
             if (failureMessage != null) {
-                failDownload(failureMessage);
+                failDownload(refreshNeeded ? expiredMessage(failureMessage) : failureMessage);
                 return false;
             }
 
@@ -611,13 +768,4 @@ public class DownloadTask implements Runnable {
         return (msg != null && !msg.isBlank()) ? msg : t.getClass().getSimpleName();
     }
 
-    public interface TaskListener {
-        void onDownloadUpdated(Download download);
-
-        void onPersistenceRequested(Download download);
-
-        void onPeriodicPersistenceRequested(Download download);
-
-        void onTaskFinished(DownloadTask task);
-    }
 }

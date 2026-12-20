@@ -6,7 +6,7 @@
 
     <groupId>com.downloader</groupId>
     <artifactId>multithreaded-download-manager</artifactId>
-    <version>1.0.0</version>
+    <version>1.0.9</version>
     <packaging>jar</packaging>
 
     <name>Multithreaded Download Manager</name>
@@ -17,9 +17,36 @@
         <maven.compiler.release>17</maven.compiler.release>
         <jackson.version>2.17.2</jackson.version>
         <junit.version>5.11.0</junit.version>
+        <jlibtorrent.version>1.2.0.18</jlibtorrent.version>
+        <sqlite.version>3.49.1.0</sqlite.version>
     </properties>
 
     <dependencies>
+        <dependency>
+            <groupId>commons-net</groupId>
+            <artifactId>commons-net</artifactId>
+            <version>3.11.1</version>
+        </dependency>
+        <dependency>
+            <groupId>net.java.dev.jna</groupId>
+            <artifactId>jna</artifactId>
+            <version>5.17.0</version>
+        </dependency>
+        <dependency>
+            <groupId>org.xerial</groupId>
+            <artifactId>sqlite-jdbc</artifactId>
+            <version>${sqlite.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-nop</artifactId>
+            <version>2.0.16</version>
+        </dependency>
+        <dependency>
+            <groupId>com.frostwire</groupId>
+            <artifactId>jlibtorrent</artifactId>
+            <version>${jlibtorrent.version}</version>
+        </dependency>
         <!-- Jackson JSON Persistence -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
@@ -83,7 +110,18 @@
                         </goals>
                         <configuration>
                             <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <filters>
+                                <filter>
+                                    <artifact>*:*</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/*.SF</exclude>
+                                        <exclude>META-INF/*.RSA</exclude>
+                                        <exclude>META-INF/*.DSA</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
                             <transformers>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                                     <mainClass>com.downloader.Main</mainClass>
                                 </transformer>
@@ -94,4 +132,21 @@
             </plugin>
         </plugins>
     </build>
+    <profiles>
+        <profile>
+            <id>windows-x64</id>
+            <activation><os><family>Windows</family><arch>amd64</arch></os></activation>
+            <dependencies><dependency><groupId>com.frostwire</groupId><artifactId>jlibtorrent-windows</artifactId><version>${jlibtorrent.version}</version><scope>runtime</scope></dependency></dependencies>
+        </profile>
+        <profile>
+            <id>linux-x64</id>
+            <activation><os><name>Linux</name><arch>amd64</arch></os></activation>
+            <dependencies><dependency><groupId>com.frostwire</groupId><artifactId>jlibtorrent-linux</artifactId><version>${jlibtorrent.version}</version><scope>runtime</scope></dependency></dependencies>
+        </profile>
+        <profile>
+            <id>mac-x64</id>
+            <activation><os><family>mac</family><arch>x86_64</arch></os></activation>
+            <dependencies><dependency><groupId>com.frostwire</groupId><artifactId>jlibtorrent-macosx</artifactId><version>${jlibtorrent.version}</version><scope>runtime</scope></dependency></dependencies>
+        </profile>
+    </profiles>
 </project>

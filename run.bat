@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "JAR_PATH=%~dp0target\multithreaded-download-manager-1.0.0.jar"
+set "JAR_PATH=%~dp0target\multithreaded-download-manager-1.0.9.jar"
 
 if not exist "%JAR_PATH%" (
     echo Executable JAR not found at "%JAR_PATH%".
