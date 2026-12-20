@@ -22,6 +22,8 @@ Swing UI / browser link inbox / discovery
 
 The manager owns task lifecycle, scheduling, persistence and settings. The registry selects a task adapter using the stored source type. The queue orders ready tasks by priority, preserves insertion order for ties, and respects scheduled start times.
 
+`Main` acquires a per user single instance lock before constructing the manager. Later launches forward activation and file open arguments over loopback to the existing process. The main window can hide to the system tray while manager tasks continue; an explicit quit saves state and shuts down the manager.
+
 ## HTTP transfers
 
 The client probes range support and validates responses. Workers write to separate offsets in a partial file. Large transfers can be divided into more segments than active workers. Adaptive concurrency samples throughput every two seconds and increases its target until a gain is too small or the configured ceiling is reached. Shared budgets limit connections globally and per original source host. A bandwidth limiter controls aggregate HTTP throughput.

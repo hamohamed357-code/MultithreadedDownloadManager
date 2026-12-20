@@ -1,117 +1,91 @@
 # VeloFetch
 
-![VeloFetch logo](assets/velofetch-logo.png)
+VeloFetch is a Java 17 desktop download manager for HTTP/HTTPS, FTP, BitTorrent, and user configured Stremio compatible discovery. It supports resumable transfers, file selection for multi file torrents, batch collection, scheduling, verification, and download organization.
 
-Logo files are in [assets](assets). The Windows package uses the multi-size ICO. To regenerate the PNG and ICO files after compiling, run
+## Get the Windows app
 
-```powershell
-java -cp target/classes scripts/Generate-VeloFetchAssets.java assets
-```
+The current Windows installer is [VeloFetch-Setup-1.0.9.exe](VeloFetch-Setup/VeloFetch-Setup-1.0.9.exe). It includes a private Java runtime and installs the VeloFetch desktop app, browser host, and uninstaller.
 
-A Java 17 Swing desktop download manager for direct HTTP/HTTPS downloads, BitTorrent transfers, and optional user-configured Stremio-compatible discovery.
+To update an existing installation, run the newer setup while signed in as the same Windows user. Releases use the same Windows upgrade ID and keep application data in the same user data folder. Download checkpoints, torrent resume data, history, settings, and logs are stored under `%LOCALAPPDATA%\MultithreadedDownloadManager`; the installer does not need a manual uninstall for an update.
 
-![Light workspace](screenshots/workspace-light.png)
+VeloFetch can open `.torrent` files. Windows may ask you to choose VeloFetch as the default app. The optional Chrome and Edge extension adds a right click action for sending links to the desktop app.
 
-The desktop workspace includes an overview, download and torrent navigation, a live speed chart, contextual actions, and a saved light or dark theme. Switch themes at the bottom of the sidebar. Use Ctrl+N to add a download and Ctrl+F to search.
+## Build from source
 
-[Dark workspace preview](screenshots/workspace-dark.png)
-
-## Build and run
-
-Install JDK 17 or newer and Maven 3.8 or newer, then run
+Requirements: JDK 17 or newer and Maven 3.8 or newer.
 
 ```powershell
 mvn clean package
 java -jar target/multithreaded-download-manager-1.0.9.jar
 ```
 
-Maven selects the native torrent library for Windows x64, Linux x64, or macOS x64 when building on that platform. Windows x64 is the verified platform. Other architectures can use direct downloads, but do not have a bundled torrent runtime.
+The Maven build selects the native torrent library for Windows x64, Linux x64, or macOS x64. Windows x64 is the packaged platform. Linux and macOS runtime behavior and non x64 architectures need additional validation.
 
-## Using the manager
-
-- Open **History** in the sidebar to browse completed, seeding, failed and cancelled entries. Search by name, URL, category or package, filter by outcome, and sort by date, name or size. **Export CSV** saves the currently filtered and sorted entries. Source URLs and local paths are omitted from the export.
-
-- **Add Download** also accepts anonymous FTP file URLs such as `ftp://example.org/files/archive.zip`. FTP uses one connection. Pause and resume require the server to support file size, modification time and restart. Credentials in URLs are unsupported. The shared HTTP/FTP and individual speed limits apply.
-
-- **Add Download** accepts HTTP/HTTPS links. Choose up to 32 connections. Range support is checked before parallel transfers begin. Large transfers can use more work segments than connections, and the worker count adjusts based on measured throughput. Global and per-host limits are configurable in Settings.
-- Supply an expected SHA-256 to verify a direct download. Optional mirror URLs require a trusted SHA-256 and are tried in order after a failure. Each mirror starts a fresh transfer.
-- Enable **Use compatible mirrors in parallel** in Add Download to distribute ranges across mirrors with matching sizes and range support. The final SHA-256 must match. A failed mixed transfer is retried from the primary before sequential mirror fallback.
-- **Import Metalink** opens a .meta4 or .metalink file for review. HTTP sources are ordered by priority. Parallel mirrors require a SHA-256 and support up to eight alternate URLs.
-- Choose **More → Download speed limit** to set an individual HTTP limit. In Settings, resource profiles configure connection and bandwidth limits. A value of zero means unlimited bandwidth. Set **Keep free on disk** to reserve a minimum amount of space.
-- **+ Torrent** accepts a torrent file or magnet. Select files from local metadata or leave **Choose files after magnet metadata arrives** enabled. When metadata is ready, select the torrent and use **Choose files**. Disabling this option downloads all files. Discovery can supply a file index. Torrents use a destination subfolder.
-- The Windows setup registers `.torrent` files with VeloFetch. Opening a torrent file starts VeloFetch and loads its file-selection dialog. Windows requires the user to choose **VeloFetch → Always** in the Open with prompt to make it the default. File browsing uses the Windows Explorer-style file picker; folder browsing follows the selected app theme.
-- **More → Torrent details** shows verified file progress and a live peer sample. **Recheck torrent files** verifies stopped torrents on disk. Missing pieces leave the torrent paused so it can be resumed.
-- Settings include a separate active-torrent limit, total and per-torrent upload limits, and optional seeding time and ratio limits. Seeding stops when either configured limit is reached. Both limits default to zero, disabling post-download seeding.
-- **Play Torrent** opens a browser player with buffering, seeking and retry feedback. Playback requests wait for verified pieces, and seeking requests the corresponding pieces. Browser codec support is required. Completed files can also be opened from their folder.
-- **Discover** accepts an authorized addon manifest URL, supports title searches when the addon exposes searchable catalogs, and finds streams by movie or series video ID. For a series, choose the season and episode or enter a full video ID. Searches can be cancelled. Results show available quality, language, size, seed count and provider information. Save providers for reuse. **Open stream** opens a direct URL in the default browser. HTTP streams requiring addon-supplied proxy headers are skipped.
-- **Priority / Schedule** sets priority or a local start time. Settings control simultaneous downloads, HTTP bandwidth, torrent upload limits, optional post-download seeding, and opt-in clipboard detection. Seeding is off by default.
-- Removing a regular download can also delete its completed and partial files. Removing a torrent offers separate checkboxes for deleting downloaded data and deleting its local source `.torrent` file.
-
-## Collecting and organizing downloads
-
-Open **Collect links** in the sidebar to review a batch before queueing it. Paste links, import a UTF-8 TXT or CSV file, or generate a numbered sequence using `{n}`. You can also drop links, TXT/CSV files, Metalink files or torrent files onto the workspace.
-
-CSV files can contain a header row with `url`, `name` and `category` columns. Only `url` is required. Review and edit names, categories, package names and destination folders in the preview. Duplicate links and existing filenames are flagged. Duplicate links are excluded unless you explicitly allow them. Existing files are preserved and a unique filename is chosen when needed.
-
-The collector can set a priority and local start time for the whole batch. Leave the start time blank for immediate scheduling. **Bulk actions → Priority / Schedule** updates selected queued or paused entries.
-
-Naming templates support `{original}`, `{name}`, `{ext}`, `{host}` and `{index}`. For example, `{index}-{name}.{ext}` numbers the filenames. Save frequently used options as a preset in the collector.
-
-**Category rules** match extensions, host suffixes or both. The first matching rule can assign a category and destination. Built-in file categories apply when no custom rule matches. A custom destination rule applies to ordinary downloads using the default folder and to collected links.
-
-Use **Packages** to expand or collapse related downloads. Select multiple rows with Ctrl or Shift, then choose **Bulk actions** to pause, resume, organize or remove entries. Organizing changes list metadata and leaves files in place. Reusing a package name adds downloads to the existing package.
-
-The application stores download history and checkpoints in SQLite and settings in JSON under `%LOCALAPPDATA%\MultithreadedDownloadManager` on Windows. On other systems it uses `~/.multithreaded-download-manager`. Existing JSON download history is migrated with a backup. Removing a torrent from the list keeps its files.
-
-### Expired discovery links
-
-HTTP downloads added through **Discover** can request a fresh link from the same provider when the original becomes unavailable. Enable **Allow restarting partial downloads when a provider link expires** in Discover to permit an automatic restart from zero. Otherwise existing partial data is kept and you can select the stream again. Refresh requires one matching result and may be unavailable if the provider changes its metadata.
-
-## Windows application image
-
-After building the JAR, run
+To build a Windows app image:
 
 ```powershell
 .\scripts\package-windows.ps1 -JdkHome $env:JAVA_HOME
 ```
 
-The image is written to `target\distribution\DownloadManager`. Use `-Destination target\another-folder` to build a separate image. The script refuses to overwrite an existing image. The image includes a Java runtime and the browser host executable.
-
-For an MSI, install WiX Toolset 3 and make `candle.exe` and `light.exe` available on PATH. Then run
+To build the shareable setup, install WiX Toolset 3 and run:
 
 ```powershell
-.\scripts\Package-WindowsInstaller.ps1 -AppImage target\distribution\DownloadManager -Version 1.0.9
+.\scripts\Package-VeloFetchTrial.ps1 `
+  -JdkHome $env:JAVA_HOME `
+  -WixBin 'C:\Program Files (x86)\WiX Toolset v3.14\bin' `
+  -Destination '.\VeloFetch-Setup'
 ```
 
-The script verifies the MSI version and upgrade code. Use a higher version for an upgrade and a fresh installer output folder. Test installation and upgrades on a disposable Windows VM before distribution. Download history remains in the user's application data folder.
+The setup script builds the current Maven project before packaging. It uses the version from `pom.xml` and the stable Windows upgrade ID. It skips tests during packaging.
 
-## Shareable Windows setup
+## Main features
 
-The ready-to-share single-file installer is [VeloFetch-Setup-1.0.9.exe](VeloFetch-Setup/VeloFetch-Setup-1.0.9.exe). It includes the app and Java runtime, uses the VeloFetch logo, and does not require recipients to have the source code, Maven, or Java installed. After installation, **Uninstall-VeloFetch.exe** is available with VeloFetch in the Start menu. Windows also lists it under **Settings → Apps → Installed apps**.
+- **HTTP and HTTPS:** resumable range downloads, adaptive worker counts, global and per host connection limits, bandwidth controls, retries, and SHA-256 verification.
+- **FTP:** anonymous file downloads with pause and resume when the server supports restart and reports stable file metadata. Credentials in FTP URLs are not supported.
+- **Torrents:** magnet and `.torrent` intake, multi file selection, per torrent speed controls, peer and file details, recheck, optional seeding limits, and playback through verified pieces.
+- **Batch collection:** paste or import links, generate numbered URL sequences, review duplicates, set categories and packages, and queue batches with priority or schedule settings.
+- **Organization:** categories, category rules, packages, presets, history filtering, and CSV export.
+- **Discovery:** search user configured Stremio compatible addons and open supported streams. Search can be cancelled; results depend on the configured provider.
+- **Background operation:** closing the main window hides VeloFetch in the system tray. Choose **Quit VeloFetch** to pause and save active work and exit.
 
-To update an existing installation, run the newer setup file directly. The Windows installer keeps the same upgrade ID across releases, so it updates VeloFetch in place without requiring a manual uninstall. Download progress, torrent resume data, history, settings, and logs are stored in the user's version-independent application data folder and are not removed by an app upgrade. Keep the same Windows user account when installing the update.
+For detailed controls, see the sections below.
 
-The installer registers VeloFetch as an app that can open `.torrent` files. To make it the default, choose **VeloFetch** and **Always** when Windows asks which app to use. If prompted later, right-click a `.torrent` file, choose **Open with → Choose another app**, select VeloFetch, and choose **Always**. Windows requires the user to confirm default-app choices.
+## Add and manage downloads
 
-To refresh the single-file package after source changes, install WiX Toolset 3 and run:
+Use **Add Download** for HTTP, HTTPS, or anonymous FTP. Choose the destination, category, package, connections, and optional expected SHA-256. Mirror sources require a trusted expected hash. A zero bandwidth limit means unlimited.
 
-```powershell
-.\scripts\Package-VeloFetchTrial.ps1 -JdkHome $env:JAVA_HOME -WixBin 'C:\Program Files (x86)\WiX Toolset v3.14\bin' -Destination '.\VeloFetch-Setup'
-```
+Use **+ Torrent** with a `.torrent` file or magnet link. Choose files before downloading when metadata is available, or use **Choose files** after magnet metadata arrives. The magnet search speed depends on DHT, trackers, and reachable peers.
 
-The script rebuilds the current source with Maven before packaging and replaces the setup file in the destination folder. It skips tests during packaging. Set `-MavenCommand` if Maven is not available as `mvn` on PATH.
+The **More** menu includes priority and scheduling, per download speed limits, torrent details, file selection, recheck, and playback. Removing a download can also delete its data. Torrent removal offers separate choices for downloaded data and the source `.torrent` file.
+
+## Collect and organize
+
+Open **Collect links** to paste links, import UTF 8 TXT or CSV, or generate a numbered sequence with `{n}`. CSV accepts `url`, `name`, and `category` columns; only `url` is required. Review names, categories, package names, and destinations before queueing.
+
+Naming templates support `{original}`, `{name}`, `{ext}`, `{host}`, and `{index}`. Category rules can match extensions and host suffixes. Packages group related downloads and can be expanded from the sidebar.
+
+## History and stored data
+
+History is based on retained download entries. Removing an entry or clearing completed entries also removes it from the current History view. The current storage layer uses SQLite for transfer state and torrent resume data, with a backup migration path from the earlier JSON download file. Settings use JSON.
+
+On Windows, data is stored in `%LOCALAPPDATA%\MultithreadedDownloadManager`. On other systems it is stored in `~/.multithreaded-download-manager`. Downloaded files remain in the destination chosen for each transfer.
 
 ## Browser link intake
 
-The optional extension adds a link context-menu action to Chrome and Edge. Build the Windows image first. Then enable developer mode on the browser's extensions page, load the unpacked `browser-extension` folder, and copy its extension ID. Register the packaged host using that ID and its absolute executable path
+The optional extension supports Chrome and Edge. Build the Windows app image, enable developer mode on the browser extensions page, load the unpacked `browser-extension` folder, and register the packaged native host with the extension ID:
 
 ```powershell
-.\browser-extension\install-host.ps1 -ExtensionId <extension-id> -HostExecutable "D:\path\to\DownloadManager\DownloadManagerBrowserHost.exe" -Browser Both
+.\browser-extension\install-host.ps1 `
+  -ExtensionId '<extension-id>' `
+  -HostExecutable 'D:\path\to\VeloFetch\DownloadManagerBrowserHost.exe' `
+  -Browser Both
 ```
 
-Keep the image at that location. Register again if it moves or the extension ID changes. The desktop app picks up submitted links from its inbox. To remove the host registration, run `.\browser-extension\uninstall-host.ps1` and remove the extension in the browser. Registration is manual and applies to the current Windows user.
+Registration is per Windows user. Re-register if the app image moves or the extension ID changes. Use `uninstall-host.ps1` to remove the native host registration.
 
-## Tests
+## Tests and benchmarks
+
+Run the test suite with:
 
 ```powershell
 mvn test
@@ -119,8 +93,10 @@ mvn -Ddownload.benchmark=true -Dtest=HttpConcurrencyBenchmarkTest test
 mvn -Ddownload.recovery.cycles=50 "-Dtest=RecoveryIntegrationTest#repeatedShutdownAndResumePreserveVerifiedDownload" test
 ```
 
-The opt-in benchmark writes `target/http-concurrency-benchmark.csv`. It uses a local HTTP server and does not predict internet speeds. Tests cover range handling, pause/resume, scheduling, persistence, mirrors, browser messages, playback ranges, and local torrent peers.
+The benchmark uses a local HTTP server and writes `target/http-concurrency-benchmark.csv`; it does not predict internet speeds. Recovery tests default to three restart cycles. The optional cycle count can be raised to 100.
 
-The recovery test defaults to three shutdown and resume cycles. Increase `download.recovery.cycles` up to 100 for a longer local run.
+## Project notes
 
-See [Current architecture](docs/CURRENT-ARCHITECTURE.md), [Implementation status](docs/IMPLEMENTATION-STATUS.md) for verification and limitations, and [Architecture and roadmap](docs/ARCHITECTURE-ROADMAP.md) for the original plan.
+- [Current architecture](docs/CURRENT-ARCHITECTURE.md) describes the implemented components.
+- [Implementation status](docs/IMPLEMENTATION-STATUS.md) lists current delivery boundaries and verification notes.
+- [Architecture roadmap](docs/ARCHITECTURE-ROADMAP.md) is a planning document and may include work that is not implemented.
